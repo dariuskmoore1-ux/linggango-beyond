@@ -13,7 +13,7 @@ $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $Manifest = 'https://github.com/dariuskmoore1-ux/linggango-beyond/releases/latest/download/manifest.json'
 $UA = @{ 'User-Agent' = 'linggango-beyond-updater'; 'Cache-Control' = 'no-cache'; 'Pragma' = 'no-cache' }
-$UpdaterVersion = 5
+$UpdaterVersion = 6
 $Self = $env:LB_SELF
 $SafeRoots = @('mods', 'config', 'tacz', 'resourcepacks', 'shaderpacks', 'kubejs', 'defaultconfigs')
 
@@ -23,6 +23,23 @@ function SafePath($inst, $rel) {
     if ($rel -match '\.\.' -or [IO.Path]::IsPathRooted($rel)) { throw "Refusing unsafe path: $rel" }
     if ($SafeRoots -notcontains ($rel -split '\\')[0]) { throw "Refusing path outside the allowed folders: $rel" }
     return (Join-Path $inst $rel)
+}
+
+function ApplyConfigFixes($inst, $m) {
+    foreach ($c in @($m.config_patches)) {
+        if (-not $c) { continue }
+        $cf = SafePath $inst $c.file
+        if (-not (Test-Path $cf)) { continue }
+        $txt = [IO.File]::ReadAllText($cf)
+        $from = 0; if ($c.section) { $from = $txt.IndexOf($c.section); if ($from -lt 0) { continue } }
+        $mm = [Regex]::new('(?m)^(\s*' + [Regex]::Escape($c.key) + '\s*=\s*\[)([^\]]*)\]').Match($txt, $from)
+        if ($mm.Success -and $mm.Groups[2].Value -notmatch ('"' + [Regex]::Escape($c.add) + '"')) {
+            $inner = $mm.Groups[2].Value.Trim(); $newInner = if ($inner) { $inner + ', "' + $c.add + '"' } else { '"' + $c.add + '"' }
+            $txt = $txt.Substring(0, $mm.Index) + $mm.Groups[1].Value + $newInner + ']' + $txt.Substring($mm.Index + $mm.Length)
+            [IO.File]::WriteAllText($cf, $txt)
+            Write-Host "  Fixed config: $($c.why)" -ForegroundColor Green
+        }
+    }
 }
 
 try {
@@ -70,7 +87,7 @@ try {
     $verFile = Join-Path $inst 'linggango-beyond-version.txt'
     $have = if (Test-Path $verFile) { (Get-Content $verFile -Raw).Trim() } else { 'none' }
     Write-Host "  You have: $have    Latest: $($m.version)"
-    if ($have -eq $m.version) { Write-Host ''; Write-Host '  Already up to date. Have fun!' -ForegroundColor Green; return }
+    if ($have -eq $m.version) { ApplyConfigFixes $inst $m; Write-Host ''; Write-Host '  Already up to date. Have fun!' -ForegroundColor Green; return }
     if ($m.notes) { Write-Host "  What's new: $($m.notes)" }
     Write-Host ''
 
@@ -123,21 +140,8 @@ try {
             $p = SafePath $inst $r.path
             Get-ChildItem (Split-Path $p) -Filter (Split-Path $p -Leaf) -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item $_.FullName -Recurse -Force; Write-Host "  Removed $($_.Name) ($($r.why))" -ForegroundColor Green }
         }
-        # 7. Config fixes: add one value to a list line (never replaces the file)
-        foreach ($c in @($m.config_patches)) {
-            if (-not $c) { continue }
-            $cf = SafePath $inst $c.file
-            if (-not (Test-Path $cf)) { continue }
-            $txt = [IO.File]::ReadAllText($cf)
-            $from = 0; if ($c.section) { $from = $txt.IndexOf($c.section); if ($from -lt 0) { continue } }
-            $mm = [Regex]::new('(?m)^(\s*' + [Regex]::Escape($c.key) + '\s*=\s*\[)([^\]]*)\]').Match($txt, $from)
-            if ($mm.Success -and $mm.Groups[2].Value -notmatch ('"' + [Regex]::Escape($c.add) + '"')) {
-                $inner = $mm.Groups[2].Value.Trim(); $newInner = if ($inner) { $inner + ', "' + $c.add + '"' } else { '"' + $c.add + '"' }
-                $txt = $txt.Substring(0, $mm.Index) + $mm.Groups[1].Value + $newInner + ']' + $txt.Substring($mm.Index + $mm.Length)
-                [IO.File]::WriteAllText($cf, $txt)
-                Write-Host "  Fixed config: $($c.why)" -ForegroundColor Green
-            }
-        }
+        # 7. Config fixes (also re-run when already up to date: a CurseForge pack update can reset these files)
+        ApplyConfigFixes $inst $m
         ($haveSha.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) | Set-Content $shaFile
         Set-Content $verFile $m.version
         Write-Host ''

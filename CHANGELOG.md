@@ -1,5 +1,8 @@
 ﻿# Linggango Beyond changelog
 
+## v1.0.6 (2026-12-07)
+Gun tables flicker fix now survives Linggango pack updates (updater re-applies config fixes every run)
+
 ## v1.0.5 (2026-12-07)
 Server crash fix: dropped Sophisticated Storage barrels no longer crash the server (guard for an optimization mod bug).
 
@@ -14,6 +17,7 @@ Config fix now targets the right list. Holy: Judgment's Tithe resists anti-heal 
 
 ## v1.0.1 (2026-12-07)
 Gun tables no longer flicker (fixed automatically). Updater now updates itself and only downloads what changed.
+
 
 
 
