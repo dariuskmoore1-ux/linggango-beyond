@@ -13,7 +13,7 @@ $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $Manifest = 'https://github.com/dariuskmoore1-ux/linggango-beyond/releases/latest/download/manifest.json'
 $UA = @{ 'User-Agent' = 'linggango-beyond-updater' }
-$UpdaterVersion = 3
+$UpdaterVersion = 4
 $Self = $env:LB_SELF
 $SafeRoots = @('mods', 'config', 'tacz', 'resourcepacks', 'shaderpacks', 'kubejs', 'defaultconfigs')
 
@@ -129,7 +129,8 @@ try {
             $cf = SafePath $inst $c.file
             if (-not (Test-Path $cf)) { continue }
             $txt = [IO.File]::ReadAllText($cf)
-            $mm = [Regex]::Match($txt, '(?m)^(\s*' + [Regex]::Escape($c.key) + '\s*=\s*\[)([^\]]*)\]')
+            $from = 0; if ($c.section) { $from = $txt.IndexOf($c.section); if ($from -lt 0) { continue } }
+            $mm = [Regex]::new('(?m)^(\s*' + [Regex]::Escape($c.key) + '\s*=\s*\[)([^\]]*)\]').Match($txt, $from)
             if ($mm.Success -and $mm.Groups[2].Value -notmatch ('"' + [Regex]::Escape($c.add) + '"')) {
                 $inner = $mm.Groups[2].Value.Trim(); $newInner = if ($inner) { $inner + ', "' + $c.add + '"' } else { '"' + $c.add + '"' }
                 $txt = $txt.Substring(0, $mm.Index) + $mm.Groups[1].Value + $newInner + ']' + $txt.Substring($mm.Index + $mm.Length)

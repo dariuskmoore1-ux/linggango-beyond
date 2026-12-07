@@ -1,6 +1,10 @@
 ﻿# Linggango Beyond changelog
 
+## v1.0.2 (2026-12-07)
+Config fix now targets the right list. Holy: Judgment's Tithe resists anti-heal (at least 50% gets through).
+
 ## v1.0.1 (2026-12-07)
 Gun tables no longer flicker (fixed automatically). Updater now updates itself and only downloads what changed.
+
 
 
