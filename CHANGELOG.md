@@ -1,5 +1,8 @@
 ﻿# Linggango Beyond changelog
 
+## v1.0.4 (2026-12-07)
+Updater renamed: DOUBLE CLICK THIS AND RUN TO UPDATE.
+
 ## v1.0.3 (2026-12-07)
 Updater always checks for the newest version (no stale 'up to date').
 
@@ -8,6 +11,7 @@ Config fix now targets the right list. Holy: Judgment's Tithe resists anti-heal 
 
 ## v1.0.1 (2026-12-07)
 Gun tables no longer flicker (fixed automatically). Updater now updates itself and only downloads what changed.
+
 
 
 
