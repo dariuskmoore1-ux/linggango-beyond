@@ -1,19 +1,29 @@
 @echo off
 title Linggango Beyond updater
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$s = Get-Content -Raw -LiteralPath '%~f0'; $i = $s.IndexOf('#PS' + 'START'); Invoke-Expression $s.Substring($i)"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:LB_SELF = '%~f0'; $s = Get-Content -Raw -LiteralPath '%~f0'; $i = $s.IndexOf('#PS' + 'START'); Invoke-Expression $s.Substring($i)"
 echo.
 pause
 exit /b
 #PSSTART
-# Linggango Beyond updater: installs the extra files the Linggango server needs into your CurseForge Linggango profile.
-# Only touches: mods\linggango_holy-*.jar, mods\tacz-forge-*.jar, the tacz folder, and linggango-beyond-version.txt.
+# Linggango Beyond updater: installs what the Linggango server needs on top of the CurseForge Linggango pack.
+# It only touches what the release's manifest lists: mods it names, folders and files it names, removals it names,
+# and one-value config fixes. Everything stays inside your Linggango profile folder.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $Manifest = 'https://github.com/dariuskmoore1-ux/linggango-beyond/releases/latest/download/manifest.json'
 $UA = @{ 'User-Agent' = 'linggango-beyond-updater' }
+$UpdaterVersion = 3
+$Self = $env:LB_SELF
+$SafeRoots = @('mods', 'config', 'tacz', 'resourcepacks', 'shaderpacks', 'kubejs', 'defaultconfigs')
 
-function Fail($msg) { Write-Host ''; Write-Host "  PROBLEM: $msg" -ForegroundColor Red; return }
+function Fail($msg) { Write-Host ''; Write-Host "  PROBLEM: $msg" -ForegroundColor Red }
+function SafePath($inst, $rel) {
+    $rel = ($rel -replace '/', '\').TrimStart('\')
+    if ($rel -match '\.\.' -or [IO.Path]::IsPathRooted($rel)) { throw "Refusing unsafe path: $rel" }
+    if ($SafeRoots -notcontains ($rel -split '\\')[0]) { throw "Refusing path outside the allowed folders: $rel" }
+    return (Join-Path $inst $rel)
+}
 
 try {
     Write-Host ''
@@ -43,12 +53,20 @@ try {
     Write-Host "  Profile: $inst"
 
     # 2. Minecraft must be closed
-    $esc = [Regex]::Escape($inst)
-    $running = Get-CimInstance Win32_Process -Filter "Name='javaw.exe' OR Name='java.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match $esc }
+    $running = Get-CimInstance Win32_Process -Filter "Name='javaw.exe' OR Name='java.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match [Regex]::Escape($inst) }
     if ($running) { Fail 'Minecraft is open. Close it, then run this again.'; return }
 
-    # 3. What is the newest version?
+    # 3. Newest version (and a newer updater, if any)
     $m = Invoke-RestMethod -Uri $Manifest -Headers $UA -UseBasicParsing
+    if ($m.updater_version -and [int]$m.updater_version -gt $UpdaterVersion -and $m.updater_url -and $Self) {
+        Write-Host '  Updating the updater itself...'
+        $new = Join-Path $env:TEMP 'Update-Linggango.new.bat'
+        Invoke-WebRequest -Uri $m.updater_url -OutFile $new -Headers $UA -UseBasicParsing
+        if ((Get-FileHash $new -Algorithm SHA256).Hash -ne $m.updater_sha256.ToUpper()) { throw 'Updater download was damaged. Try again.' }
+        Copy-Item $new $Self -Force
+        Write-Host '  Done. Running the new updater...'; Write-Host ''
+        $t = Get-Content -Raw -LiteralPath $Self; Invoke-Expression $t.Substring($t.IndexOf('#PS' + 'START')); return
+    }
     $verFile = Join-Path $inst 'linggango-beyond-version.txt'
     $have = if (Test-Path $verFile) { (Get-Content $verFile -Raw).Trim() } else { 'none' }
     Write-Host "  You have: $have    Latest: $($m.version)"
@@ -56,31 +74,70 @@ try {
     if ($m.notes) { Write-Host "  What's new: $($m.notes)" }
     Write-Host ''
 
+    $shaFile = Join-Path $inst 'linggango-beyond-files.txt'
+    $haveSha = @{}; if (Test-Path $shaFile) { Get-Content $shaFile | ForEach-Object { $p = $_ -split '=', 2; if ($p.Count -eq 2) { $haveSha[$p[0]] = $p[1] } } }
     $tmp = Join-Path $env:TEMP ('linggango-beyond-' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory $tmp | Out-Null
     try {
-        # 4. Download everything first and check fingerprints, so a broken download changes nothing
-        foreach ($f in $m.files) {
-            Write-Host "  Downloading $($f.name) ($([math]::Round($f.size/1MB,1)) MB)..."
+        # 4. Download what changed and check fingerprints first, so a broken download changes nothing
+        $todo = @()
+        foreach ($f in @($m.files)) {
+            $sha = $f.sha256.ToUpper()
+            $current = $false
+            if ($f.kind -eq 'mod') { $cur = SafePath $inst ('mods\' + $f.name); $current = (Test-Path $cur) -and ((Get-FileHash $cur -Algorithm SHA256).Hash -eq $sha) }
+            elseif ($f.kind -eq 'file') { $cur = SafePath $inst (Join-Path $f.dest $f.name); $current = (Test-Path $cur) -and ((Get-FileHash $cur -Algorithm SHA256).Hash -eq $sha) }
+            else { $current = $haveSha[$f.id] -eq $sha }
+            if ($current) { Write-Host "  $($f.name): already current"; continue }
+            Write-Host "  Downloading $($f.name) ($([math]::Round($f.size / 1MB, 1)) MB)..."
             $out = Join-Path $tmp $f.name
             Invoke-WebRequest -Uri $f.url -OutFile $out -Headers $UA -UseBasicParsing
-            $h = (Get-FileHash $out -Algorithm SHA256).Hash
-            if ($h -ne $f.sha256.ToUpper()) { throw "Download of $($f.name) was damaged (fingerprint mismatch). Nothing was changed. Try again." }
+            if ((Get-FileHash $out -Algorithm SHA256).Hash -ne $sha) { throw "Download of $($f.name) was damaged (fingerprint mismatch). Nothing was changed. Try again." }
+            $todo += $f
         }
         # 5. Install
-        $mods = Join-Path $inst 'mods'
-        foreach ($f in $m.files) {
+        foreach ($f in $todo) {
             $src = Join-Path $tmp $f.name
-            if ($f.kind -eq 'mod') {
-                Get-ChildItem $mods -Filter $f.replaces | Where-Object { $_.Name -ne $f.name } | Remove-Item -Force
-                Copy-Item $src (Join-Path $mods $f.name) -Force
-                Write-Host "  Installed mods\$($f.name)" -ForegroundColor Green
-            } elseif ($f.kind -eq 'tacz') {
-                $tz = Join-Path $inst 'tacz'; New-Item -ItemType Directory -Force $tz | Out-Null
-                $gp = Join-Path $tz 'tacz_default_gun'; if (Test-Path $gp) { Remove-Item $gp -Recurse -Force }
-                Expand-Archive -LiteralPath $src -DestinationPath $tz -Force
-                Write-Host "  Installed gun pack (tacz folder)" -ForegroundColor Green
+            switch ($f.kind) {
+                'mod' {
+                    $mods = SafePath $inst 'mods'
+                    if ($f.replaces) { Get-ChildItem $mods -Filter $f.replaces | Where-Object { $_.Name -ne $f.name } | Remove-Item -Force }
+                    Copy-Item $src (Join-Path $mods $f.name) -Force
+                    Write-Host "  Installed mods\$($f.name)" -ForegroundColor Green
+                }
+                'folder' {
+                    $dest = SafePath $inst $f.dest; New-Item -ItemType Directory -Force $dest | Out-Null
+                    foreach ($c in @($f.clean)) { if ($c) { $cp = Join-Path $dest $c; if (Test-Path $cp) { Remove-Item $cp -Recurse -Force } } }
+                    Expand-Archive -LiteralPath $src -DestinationPath $dest -Force
+                    Write-Host "  Installed $($f.dest)\ ($($f.why))" -ForegroundColor Green
+                }
+                'file' {
+                    $dest = SafePath $inst $f.dest; New-Item -ItemType Directory -Force $dest | Out-Null
+                    Copy-Item $src (Join-Path $dest $f.name) -Force
+                    Write-Host "  Installed $($f.dest)\$($f.name)" -ForegroundColor Green
+                }
+            }
+            $haveSha[$f.id] = $f.sha256.ToUpper()
+        }
+        # 6. Removals (only inside the allowed folders)
+        foreach ($r in @($m.removals)) {
+            if (-not $r) { continue }
+            $p = SafePath $inst $r.path
+            Get-ChildItem (Split-Path $p) -Filter (Split-Path $p -Leaf) -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item $_.FullName -Recurse -Force; Write-Host "  Removed $($_.Name) ($($r.why))" -ForegroundColor Green }
+        }
+        # 7. Config fixes: add one value to a list line (never replaces the file)
+        foreach ($c in @($m.config_patches)) {
+            if (-not $c) { continue }
+            $cf = SafePath $inst $c.file
+            if (-not (Test-Path $cf)) { continue }
+            $txt = [IO.File]::ReadAllText($cf)
+            $mm = [Regex]::Match($txt, '(?m)^(\s*' + [Regex]::Escape($c.key) + '\s*=\s*\[)([^\]]*)\]')
+            if ($mm.Success -and $mm.Groups[2].Value -notmatch ('"' + [Regex]::Escape($c.add) + '"')) {
+                $inner = $mm.Groups[2].Value.Trim(); $newInner = if ($inner) { $inner + ', "' + $c.add + '"' } else { '"' + $c.add + '"' }
+                $txt = $txt.Substring(0, $mm.Index) + $mm.Groups[1].Value + $newInner + ']' + $txt.Substring($mm.Index + $mm.Length)
+                [IO.File]::WriteAllText($cf, $txt)
+                Write-Host "  Fixed config: $($c.why)" -ForegroundColor Green
             }
         }
+        ($haveSha.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) | Set-Content $shaFile
         Set-Content $verFile $m.version
         Write-Host ''
         Write-Host "  Done! You're on version $($m.version). Start Linggango from CurseForge as normal." -ForegroundColor Green
