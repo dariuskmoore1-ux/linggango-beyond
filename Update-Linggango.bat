@@ -12,8 +12,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $Manifest = 'https://github.com/dariuskmoore1-ux/linggango-beyond/releases/latest/download/manifest.json'
-$UA = @{ 'User-Agent' = 'linggango-beyond-updater' }
-$UpdaterVersion = 4
+$UA = @{ 'User-Agent' = 'linggango-beyond-updater'; 'Cache-Control' = 'no-cache'; 'Pragma' = 'no-cache' }
+$UpdaterVersion = 5
 $Self = $env:LB_SELF
 $SafeRoots = @('mods', 'config', 'tacz', 'resourcepacks', 'shaderpacks', 'kubejs', 'defaultconfigs')
 
@@ -57,7 +57,7 @@ try {
     if ($running) { Fail 'Minecraft is open. Close it, then run this again.'; return }
 
     # 3. Newest version (and a newer updater, if any)
-    $m = Invoke-RestMethod -Uri $Manifest -Headers $UA -UseBasicParsing
+    $m = Invoke-RestMethod -Uri ($Manifest + '?t=' + [DateTime]::UtcNow.Ticks) -Headers $UA -UseBasicParsing
     if ($m.updater_version -and [int]$m.updater_version -gt $UpdaterVersion -and $m.updater_url -and $Self) {
         Write-Host '  Updating the updater itself...'
         $new = Join-Path $env:TEMP 'Update-Linggango.new.bat'
