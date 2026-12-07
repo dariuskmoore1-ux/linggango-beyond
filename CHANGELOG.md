@@ -1,5 +1,8 @@
 ﻿# Linggango Beyond changelog
 
+## v1.0.7 (2026-12-07)
+Updater now checks your Linggango pack version against the server and tells you to update it in CurseForge first if you're behind
+
 ## v1.0.6 (2026-12-07)
 Gun tables flicker fix now survives Linggango pack updates (updater re-applies config fixes every run)
 
@@ -17,6 +20,7 @@ Config fix now targets the right list. Holy: Judgment's Tithe resists anti-heal 
 
 ## v1.0.1 (2026-12-07)
 Gun tables no longer flicker (fixed automatically). Updater now updates itself and only downloads what changed.
+
 
 
 

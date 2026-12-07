@@ -12,8 +12,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $Manifest = 'https://github.com/dariuskmoore1-ux/linggango-beyond/releases/latest/download/manifest.json'
+$ServerPack = 'https://raw.githubusercontent.com/dariuskmoore1-ux/linggango-beyond/main/server-pack.txt'
 $UA = @{ 'User-Agent' = 'linggango-beyond-updater'; 'Cache-Control' = 'no-cache'; 'Pragma' = 'no-cache' }
-$UpdaterVersion = 6
+$UpdaterVersion = 7
 $Self = $env:LB_SELF
 $SafeRoots = @('mods', 'config', 'tacz', 'resourcepacks', 'shaderpacks', 'kubejs', 'defaultconfigs')
 
@@ -73,6 +74,25 @@ try {
     $running = Get-CimInstance Win32_Process -Filter "Name='javaw.exe' OR Name='java.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match [Regex]::Escape($inst) }
     if ($running) { Fail 'Minecraft is open. Close it, then run this again.'; return }
 
+    # 2b. Their CurseForge pack must match the server's pack version (the server publishes it in server-pack.txt)
+    $myPack = $null
+    try { $ci = Get-Content (Join-Path $inst 'minecraftinstance.json') -Raw | ConvertFrom-Json; if ("$($ci.installedModpack.installedFile.fileName)" -match '(\d+(\.\d+)+)') { $myPack = $Matches[1] } } catch {}
+    if (-not $myPack) { try { $myPack = (Get-Content (Join-Path $inst 'manifest.json') -Raw | ConvertFrom-Json).version } catch {} }
+    $srvPack = $null
+    try { $srvPack = "$(Invoke-RestMethod -Uri ($ServerPack + '?t=' + [DateTime]::UtcNow.Ticks) -Headers $UA -UseBasicParsing)".Trim() } catch {}
+    if ($myPack -match '^\d+(\.\d+)+$' -and $srvPack -match '^\d+(\.\d+)+$') {
+        Write-Host "  Linggango pack: yours $myPack    server $srvPack"
+        if ([version]$myPack -lt [version]$srvPack) {
+            Write-Host ''
+            Write-Host "  YOUR LINGGANGO PACK IS OUT OF DATE ($myPack). THE SERVER NEEDS $srvPack." -ForegroundColor Red
+            Write-Host '  1. Open CurseForge, go to Linggango and click Update.' -ForegroundColor Red
+            Write-Host '  2. Then run this updater again (the pack update can undo some of our fixes, this puts them back).' -ForegroundColor Red
+            $cfExe = Join-Path $env:LOCALAPPDATA 'Programs\CurseForge Windows\CurseForge.exe'
+            if (Test-Path $cfExe) { Start-Process $cfExe; Write-Host '  (Opening CurseForge for you...)' }
+            return
+        }
+        if ([version]$myPack -gt [version]$srvPack) { Write-Host "  Heads up: your pack is newer than the server's. You may not be able to join until the server updates to $myPack." -ForegroundColor Yellow }
+    }
     # 3. Newest version (and a newer updater, if any)
     $m = Invoke-RestMethod -Uri ($Manifest + '?t=' + [DateTime]::UtcNow.Ticks) -Headers $UA -UseBasicParsing
     if ($m.updater_version -and [int]$m.updater_version -gt $UpdaterVersion -and $m.updater_url -and $Self) {
