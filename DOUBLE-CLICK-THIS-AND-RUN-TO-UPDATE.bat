@@ -21,7 +21,7 @@ $Packs = @(
     @{ key = 'atm9e'; title = 'All the Mods 9 Expert'; match = '*All the Mods 9 Expert*'; manifest = 'manifest-atm9e.json'; serverpack = 'server-pack-atm9e.txt'; addon = 1769568; mem = 'instance-atm9e.txt' }
 )
 $UA = @{ 'User-Agent' = 'linggango-beyond-updater'; 'Cache-Control' = 'no-cache'; 'Pragma' = 'no-cache' }
-$UpdaterVersion = 8
+$UpdaterVersion = 9
 $Self = $env:LB_SELF
 $SafeRoots = @('mods', 'config', 'tacz', 'resourcepacks', 'shaderpacks', 'kubejs', 'defaultconfigs')
 
@@ -67,25 +67,25 @@ try {
     if (-not $ans) { $ans = Read-Host "  Type a number and press Enter (just Enter = $def)" }
     if (-not $ans) { $ans = "$def" }
     if ($ans -notmatch '^\d+$' -or [int]$ans -lt 1 -or [int]$ans -gt $Packs.Count) { Fail 'That is not one of the numbers.'; return }
-    $P = $Packs[[int]$ans - 1]; Set-Content $lastFile $P.key
-    $Manifest = $RelBase + $P.manifest; $ServerPack = $RawBase + $P.serverpack
+    $PackSel = $Packs[[int]$ans - 1]; Set-Content $lastFile $PackSel.key
+    $Manifest = $RelBase + $PackSel.manifest; $ServerPack = $RawBase + $PackSel.serverpack
     Write-Host ''
 
     # 1. Find the pack's CurseForge profile (remembered after the first run); offer to install the pack if missing
-    $mem = Join-Path $memDir $P.mem
-    $root = Join-Path $env:USERPROFILE 'curseforge\minecraft\Instances'
-    function FindProfiles { @(Get-ChildItem $root -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like $P.match -and (Test-Path (Join-Path $_.FullName 'mods')) }) }
+    $mem = Join-Path $memDir $PackSel.mem
+    $cfRoot = Join-Path $env:USERPROFILE 'curseforge\minecraft\Instances'
+    function FindProfiles { @(Get-ChildItem $cfRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like $PackSel.match -and (Test-Path (Join-Path $_.FullName 'mods')) }) }
     $inst = $null
     if (Test-Path $mem) { $inst = (Get-Content $mem -Raw).Trim(); if (-not (Test-Path (Join-Path $inst 'mods'))) { $inst = $null } }
     if (-not $inst) {
         $found = FindProfiles
         if ($found.Count -eq 0) {
-            Write-Host "  You do not have $($P.title) installed in CurseForge yet."
+            Write-Host "  You do not have $($PackSel.title) installed in CurseForge yet."
             $srvFile = $null
-            try { $srvFile = "$(Invoke-RestMethod -Uri ($RawBase + ($P.serverpack -replace '\.txt$', '-file.txt') + '?t=' + [DateTime]::UtcNow.Ticks) -Headers $UA -UseBasicParsing)".Trim() } catch {}
-            $link = "curseforge://install?addonId=$($P.addon)"; if ($srvFile -match '^\d+$') { $link += "&fileId=$srvFile" }
+            try { $srvFile = "$(Invoke-RestMethod -Uri ($RawBase + ($PackSel.serverpack -replace '\.txt$', '-file.txt') + '?t=' + [DateTime]::UtcNow.Ticks) -Headers $UA -UseBasicParsing)".Trim() } catch {}
+            $link = "curseforge://install?addonId=$($PackSel.addon)"; if ($srvFile -match '^\d+$') { $link += "&fileId=$srvFile" }
             $yn = Read-Host '  Install it through the CurseForge app now? (Y/N)'
-            if ($yn -notmatch '^[Yy]') { Fail "Install $($P.title) in CurseForge first, then run this again."; return }
+            if ($yn -notmatch '^[Yy]') { Fail "Install $($PackSel.title) in CurseForge first, then run this again."; return }
             try { Start-Process $link } catch { Fail 'Could not open the CurseForge app. Install CurseForge, then run this again.'; return }
             Write-Host '  CurseForge is installing the pack. This can take several minutes.'
             Write-Host '  Waiting for it to finish (leave this window open)...'
@@ -107,11 +107,11 @@ try {
         }
         if ($found.Count -eq 1) { $inst = $found[0].FullName }
         else {
-            Write-Host "  Could not pick your $($P.title) profile automatically."
-            Write-Host "  In CurseForge: right-click $($P.title) > Open Folder, then pick that folder in the window that opens."
+            Write-Host "  Could not pick your $($PackSel.title) profile automatically."
+            Write-Host "  In CurseForge: right-click $($PackSel.title) > Open Folder, then pick that folder in the window that opens."
             Add-Type -AssemblyName System.Windows.Forms
             $d = New-Object System.Windows.Forms.FolderBrowserDialog
-            $d.Description = "Pick your $($P.title) profile folder (the one that has ""mods"" in it)"
+            $d.Description = "Pick your $($PackSel.title) profile folder (the one that has ""mods"" in it)"
             if ($d.ShowDialog() -ne 'OK') { Fail 'No folder picked.'; return }
             $inst = $d.SelectedPath
             if (-not (Test-Path (Join-Path $inst 'mods'))) { Fail 'That folder has no "mods" folder in it. Pick the pack profile folder.'; return }
@@ -131,11 +131,11 @@ try {
     $srvPack = $null
     try { $srvPack = "$(Invoke-RestMethod -Uri ($ServerPack + '?t=' + [DateTime]::UtcNow.Ticks) -Headers $UA -UseBasicParsing)".Trim() } catch {}
     if ($myPack -match '^\d+(\.\d+)+$' -and $srvPack -match '^\d+(\.\d+)+$') {
-        Write-Host "  $($P.title) pack: yours $myPack    server $srvPack"
+        Write-Host "  $($PackSel.title) pack: yours $myPack    server $srvPack"
         if ([version]$myPack -lt [version]$srvPack) {
             Write-Host ''
             Write-Host "  YOUR PACK IS OUT OF DATE ($myPack). THE SERVER NEEDS $srvPack." -ForegroundColor Red
-            Write-Host "  1. Open CurseForge, go to $($P.title) and click Update (or pick version $srvPack)." -ForegroundColor Red
+            Write-Host "  1. Open CurseForge, go to $($PackSel.title) and click Update (or pick version $srvPack)." -ForegroundColor Red
             Write-Host '  2. Then run this updater again (the pack update can undo some of our fixes, this puts them back).' -ForegroundColor Red
             $cfExe = Join-Path $env:LOCALAPPDATA 'Programs\CurseForge Windows\CurseForge.exe'
             if (Test-Path $cfExe) { Start-Process $cfExe; Write-Host '  (Opening CurseForge for you...)' }
@@ -215,6 +215,6 @@ try {
         ($haveSha.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) | Set-Content $shaFile
         Set-Content $verFile $m.version
         Write-Host ''
-        Write-Host "  Done! You're on version $($m.version). Start $($P.title) from CurseForge as normal." -ForegroundColor Green
+        Write-Host "  Done! You're on version $($m.version). Start $($PackSel.title) from CurseForge as normal." -ForegroundColor Green
     } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 } catch { Fail $_.Exception.Message }

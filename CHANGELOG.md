@@ -1,5 +1,8 @@
 ﻿# Linggango Beyond changelog
 
+## v1.1.1 (2026-12-17)
+Updater v9: small fix to the pack chooser (the last line now names the right pack).
+
 ## v1.1.0 (2026-12-17)
 Updater v8: choose your pack (Linggango or All the Mods 9 Expert). Installs the pack through CurseForge if you do not have it yet. All the Mods 9 Expert: adds TaCZ guns.
 
@@ -23,6 +26,7 @@ Config fix now targets the right list. Holy: Judgment's Tithe resists anti-heal 
 
 ## v1.0.1 (2026-12-07)
 Gun tables no longer flicker (fixed automatically). Updater now updates itself and only downloads what changed.
+
 
 
 
