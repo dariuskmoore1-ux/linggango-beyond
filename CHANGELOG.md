@@ -1,5 +1,8 @@
 ﻿# Linggango Beyond changelog
 
+## v1.1.2 (2026-12-21)
+Project Zomboid pack: our 8 mods for the private server
+
 ## v1.1.1 (2026-12-17)
 Updater v9: small fix to the pack chooser (the last line now names the right pack).
 
@@ -26,6 +29,7 @@ Config fix now targets the right list. Holy: Judgment's Tithe resists anti-heal 
 
 ## v1.0.1 (2026-12-07)
 Gun tables no longer flicker (fixed automatically). Updater now updates itself and only downloads what changed.
+
 
 
 

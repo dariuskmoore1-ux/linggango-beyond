@@ -9,3 +9,10 @@ Extra files for **our private Linggango server** (holy spell rework + TaCZ guns 
 
 It only touches `mods/linggango_holy-*.jar`, `mods/tacz-forge-*.jar` and the `tacz` folder in your Linggango CurseForge profile.
 TaCZ itself is downloaded from its official Modrinth page.
+
+## Project Zomboid
+Pick **Project Zomboid** in the same updater (close the game first). It:
+- copies the ZombieBuddy Java loader (`ZombieBuddy.jar`, `zbNative.dll`, downloaded from ZombieBuddy's official GitHub releases) into your game folder and adds `-agentlib:zbNative` to `ProjectZomboid64.json` if it is missing (the original is saved once as `ProjectZomboid64.json.linggango-beyond.bak`; memory settings are not touched);
+- puts our own non-Workshop mods into `%USERPROFILE%\Zomboid\mods`;
+- leaves Workshop mods to the game, unless you pick "download them now" (or start it with `-ForceWorkshop`), which fetches them with Valve's SteamCMD.
+It never approves Java mods for you: the game asks once per Java mod, click Yes and remember.
