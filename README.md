@@ -16,3 +16,10 @@ Pick **Project Zomboid** in the same updater (close the game first). It:
 - puts our own non-Workshop mods into `%USERPROFILE%\Zomboid\mods`;
 - leaves Workshop mods to the game, unless you pick "download them now" (or start it with `-ForceWorkshop`), which fetches them with Valve's SteamCMD.
 It never approves Java mods for you: the game asks once per Java mod, click Yes and remember.
+
+## Check-up report
+After every Project Zomboid run (and after any run that goes wrong) the updater sends the host a small check-up report:
+game logs, the mod list with fingerprints and your PC's basics, so the host can see why two players do not match.
+Your Windows name, user folder, PC name, IP addresses, e-mail addresses and Steam ids are blanked out first; saves,
+server passwords, the server list and chat logs are never included. If it cannot send, it saves the zip on your Desktop.
+Menu choice **4 (Something is broken)** sends one again. Start the updater with `-Auto` to run with no questions.
