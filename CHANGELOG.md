@@ -1,5 +1,8 @@
 ﻿# Linggango Beyond changelog
 
+## v1.1.6 (2026-12-22)
+Project Zomboid: bows now show in your hands online and each shot costs one arrow; holding a bottle no longer blanks the hand icons
+
 ## v1.1.5 (2026-12-21)
 Project Zomboid: fix for friends' ground swings showing as air swings, automatic in-game check-up, smaller textures for smoother play
 
@@ -38,6 +41,7 @@ Config fix now targets the right list. Holy: Judgment's Tithe resists anti-heal 
 
 ## v1.0.1 (2026-12-07)
 Gun tables no longer flicker (fixed automatically). Updater now updates itself and only downloads what changed.
+
 
 
 
