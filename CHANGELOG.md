@@ -1,5 +1,8 @@
 ﻿# Linggango Beyond changelog
 
+## v1.1.5 (2026-12-21)
+Project Zomboid: fix for friends' ground swings showing as air swings, automatic in-game check-up, smaller textures for smoother play
+
 ## v1.1.4 (2026-12-21)
 Project Zomboid: the updater can approve the Java add-ons for you (no more approval box), and the Ladders mod clash is fixed
 
@@ -35,6 +38,7 @@ Config fix now targets the right list. Holy: Judgment's Tithe resists anti-heal 
 
 ## v1.0.1 (2026-12-07)
 Gun tables no longer flicker (fixed automatically). Updater now updates itself and only downloads what changed.
+
 
 
 
