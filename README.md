@@ -15,7 +15,10 @@ Pick **Project Zomboid** in the same updater (close the game first). It:
 - copies the ZombieBuddy Java loader (`ZombieBuddy.jar`, `zbNative.dll`, downloaded from ZombieBuddy's official GitHub releases) into your game folder and adds `-agentlib:zbNative` to `ProjectZomboid64.json` if it is missing (the original is saved once as `ProjectZomboid64.json.linggango-beyond.bak`; memory settings are not touched);
 - puts our own non-Workshop mods into `%USERPROFILE%\Zomboid\mods`;
 - leaves Workshop mods to the game, unless you pick "download them now" (or start it with `-ForceWorkshop`), which fetches them with Valve's SteamCMD.
-It never approves Java mods for you: the game asks once per Java mod, click Yes and remember.
+Java mods: the updater asks once if it may approve them for you. On yes it writes an approval into
+`%USERPROFILE%\.zombie_buddy\mod_approvals.json` only for jars that are exactly the server's files (by sha256); anything
+else, and anything you denied before, is left for the game to ask. Workshop mods arrive with your first join, so run the
+updater once more after that.
 
 ## Check-up report
 After every Project Zomboid run (and after any run that goes wrong) the updater sends the host a small check-up report:

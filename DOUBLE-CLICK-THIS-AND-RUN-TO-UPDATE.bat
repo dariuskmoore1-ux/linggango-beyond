@@ -24,7 +24,12 @@ exit /b
 # LB_STEAMCMD_DIR, LB_PZ_DETECTONLY, LB_STEAM_ROOTS (fake Steam folders, ';'-separated, or none), LB_ZB_DIR (fake
 # .zombie_buddy folder), LB_CF_ROOT (fake CurseForge Instances folder), LB_SERVERPACK (local server-pack.txt),
 # LB_DESKTOP (fake Desktop), LB_REPORT_URLFILE (local report-url.txt), LB_REPORT_URL, LB_TEST=1 (also allows
-# http://127.0.0.1 report addresses, for a local fake endpoint).
+# http://127.0.0.1 report addresses, for a local fake endpoint), LB_NO_REPORT=1 (no check-up report at all; set by
+# release.ps1 for its own run), LB_PZ_OPEN_AT_APPROVE=1 (test: act as if the game was started while the Java question
+# was on screen).
+# Java add-ons (v12): ZombieBuddy asks the player to approve each Java mod at game start. With the player's yes, the
+# updater writes those answers itself into .zombie_buddy\mod_approvals.json, but ONLY for jars on this PC whose sha256 is
+# exactly the one in the release's java_approvals list. Never a blanket setting, never over an existing deny.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -39,7 +44,7 @@ $Packs = @(
 )
 $ReportWords = @('report', 'broken', 'broke', 'problem', 'help', 'bug', 'wrong', 'error', 'issue', 'crash', 'not work', 'doesnt work')
 $UA = @{ 'User-Agent' = 'linggango-beyond-updater'; 'Cache-Control' = 'no-cache'; 'Pragma' = 'no-cache' }
-$UpdaterVersion = 11
+$UpdaterVersion = 12
 $Self = $env:LB_SELF
 $SafeRoots = @('mods', 'config', 'tacz', 'resourcepacks', 'shaderpacks', 'kubejs', 'defaultconfigs')
 $script:Auto = ($env:LB_AUTO -eq '1') -or ("$env:LB_ARGS" -match '(?i)(^|\s)[-/]Auto(\s|$)')
@@ -52,7 +57,8 @@ $script:MemDir = $null; $script:Done = $null
 function Fail($msg) { throw ('LBPROBLEM:' + $msg) }
 function ReadAnswer($prompt) {
     if ($script:Auto -or $script:EOF) { return $null }
-    $a = Read-Host "  $prompt"
+    # A window that cannot be typed into (e.g. started from a non-interactive shell) counts as "no answer", not an error.
+    $a = $null; try { $a = Read-Host "  $prompt" } catch { $script:EOF = $true; return $null }
     if ($null -eq $a) { $script:EOF = $true }
     return $a
 }
@@ -324,6 +330,159 @@ function PZServerAddress {
     return $addr
 }
 
+# ---------------- Java add-ons (ZombieBuddy answers file) ----------------
+# ZombieBuddy 2.3.4 reads %USERPROFILE%\.zombie_buddy\mod_approvals.json: { "formatVersion": 2, "mods": [ { "id",
+# "workshop_id" (number, optional), "jar_hash" (sha256, lower hex), "decision" (true/false), "time" } ] } and matches
+# ONLY by jar_hash (a later entry with the same hash wins). decision=true = loads without asking; false = never loads.
+function ZBFile { $zb = if ($env:LB_ZB_DIR) { $env:LB_ZB_DIR } else { Join-Path $env:USERPROFILE '.zombie_buddy' }; return (Join-Path $zb 'mod_approvals.json') }
+function PZLibs($game) {
+    $libs = @(@(FindPZGame).libs)
+    if ($game -and (Split-Path (Split-Path $game -Parent) -Leaf) -eq 'common') { $libs += (Split-Path (Split-Path (Split-Path $game -Parent) -Parent) -Parent) }
+    return @($libs | Where-Object { $_ } | Sort-Object -Unique)
+}
+# Reads the answers file. ok=$false = unreadable / unknown format: then it is never written.
+function ZBRead($af) {
+    if (-not (Test-Path -LiteralPath $af)) { return @{ ok = $true; exists = $false; data = $null; mods = @() } }
+    try {
+        $data = [IO.File]::ReadAllText($af) | ConvertFrom-Json
+        if ($data -isnot [Management.Automation.PSCustomObject]) { throw 'not an object' }
+        $fv = $data.PSObject.Properties['formatVersion']; if ($fv -and "$($fv.Value)" -ne '2') { throw 'unknown formatVersion' }
+        $mp = $data.PSObject.Properties['mods']; if ($mp -and $null -ne $mp.Value -and $mp.Value -isnot [Array]) { throw 'mods is not a list' }
+        return @{ ok = $true; exists = $true; data = $data; mods = @(if ($mp) { @($mp.Value) | Where-Object { $null -ne $_ } }) }
+    } catch { return @{ ok = $false; exists = $true; data = $null; mods = @(); why = "$($_.Exception.Message)" } }
+}
+function SafeRel($p) { $p = "$p" -replace '/', '\'; if (-not $p -or $p -match '\.\.' -or [IO.Path]::IsPathRooted($p) -or $p -match '[:*?"<>|]') { return $null }; return $p.TrimStart('\') }
+# One row per release entry: state = already | denied | ready (exact jar here, not approved yet) | different | missing
+function PZJavaStatus($m, $userDir, $libs, $zbmods) {
+    $allow = @{}; $denyHash = @{}; $denyId = @{}
+    foreach ($e in $zbmods) {
+        $h = "$($e.jar_hash)".ToLowerInvariant(); $d = $e.decision
+        if ($d -eq $true) { if ($h) { $allow[$h] = $true } }
+        elseif ($d -eq $false) { if ($h) { $denyHash[$h] = $true }; if ($e.id) { $denyId["$($e.id)"] = $true } }
+    }
+    $rows = @()
+    foreach ($j in @($m.java_approvals | Where-Object { $_ })) {
+        $want = "$($j.sha256)".ToLowerInvariant(); $rel = SafeRel $j.path; $wid = 0; [void][long]::TryParse("$($j.workshop_id)", [ref]$wid)
+        $paths = @()
+        if ($rel -and $want -match '^[0-9a-f]{64}$') {
+            if ($wid -gt 0) { foreach ($l in $libs) { $paths += (Join-Path $l "steamapps\workshop\content\108600\$wid\$rel") }; $paths += (Join-Path $userDir $rel) }
+            else { $paths += (Join-Path $userDir "mods\$rel") }
+        }
+        $exact = $null; $other = $false
+        foreach ($p in $paths) { if (Test-Path -LiteralPath $p -PathType Leaf) { if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() -eq $want) { $exact = $p; break } else { $other = $true } } }
+        $state = if ($denyHash[$want] -or $denyId["$($j.id)"]) { 'denied' } elseif ($allow[$want]) { 'already' } elseif ($exact) { 'ready' } elseif ($other) { 'different' } else { 'missing' }
+        if ($denyHash[$want] -and $allow[$want] -and -not $denyId["$($j.id)"]) { $state = 'already' }   # both in the file: ZombieBuddy uses the later one; we leave both alone
+        $rows += [pscustomobject]@{ id = "$($j.id)"; name = "$($j.name)"; wid = $wid; hash = $want; state = $state }
+    }
+    return $rows
+}
+# Pretty JSON in the same shape as PZModLab approve_jars.py (2 spaces), keeps every field of every existing entry.
+function JsonStr([string]$s) {
+    $sb = New-Object Text.StringBuilder; [void]$sb.Append('"')
+    foreach ($ch in $s.ToCharArray()) {
+        switch ($ch) { '"' { [void]$sb.Append('\"') } '\' { [void]$sb.Append('\\') } "`n" { [void]$sb.Append('\n') } "`r" { [void]$sb.Append('\r') } "`t" { [void]$sb.Append('\t') }
+            default { if ([int]$ch -lt 32) { [void]$sb.Append(('\u{0:x4}' -f [int]$ch)) } else { [void]$sb.Append($ch) } } }
+    }
+    [void]$sb.Append('"'); return $sb.ToString()
+}
+function JsonOut($v, [int]$ind) {
+    $p0 = '  ' * $ind; $p1 = '  ' * ($ind + 1); $inv = [Globalization.CultureInfo]::InvariantCulture
+    if ($null -eq $v) { return 'null' }
+    if ($v -is [bool]) { if ($v) { return 'true' } else { return 'false' } }
+    if ($v -is [string]) { return (JsonStr $v) }
+    if ($v -is [double] -or $v -is [single]) { return $v.ToString('R', $inv) }
+    if ($v -is [int] -or $v -is [long] -or $v -is [decimal] -or $v -is [int16] -or $v -is [byte]) { return $v.ToString($inv) }
+    if ($v -is [Management.Automation.PSCustomObject]) {
+        $ps = @($v.PSObject.Properties); if ($ps.Count -eq 0) { return '{}' }
+        return "{`n" + (@($ps | ForEach-Object { $p1 + (JsonStr $_.Name) + ': ' + (JsonOut $_.Value ($ind + 1)) }) -join ",`n") + "`n$p0}"
+    }
+    if ($v -is [Collections.IEnumerable]) {
+        $items = @($v); if ($items.Count -eq 0) { return '[]' }
+        return "[`n" + (@($items | ForEach-Object { $p1 + (JsonOut $_ ($ind + 1)) }) -join ",`n") + "`n$p0]"
+    }
+    return (JsonStr "$v")
+}
+function PZJavaCounts($rows) { $c = @{ total = @($rows).Count }; foreach ($s in 'already', 'denied', 'ready', 'different', 'missing') { $c[$s] = @($rows | Where-Object { $_.state -eq $s }).Count }; return $c }
+
+# Asks once per run (only while something can still be approved), remembers the answer for auto mode, then writes
+# approvals for exact-hash jars only. Result in $script:PZ.jv for the screen, WHAT TO DO NOW and the report.
+function PZJavaApprove($m, $userDir, $game, [scriptblock]$gameOpen) {
+    $list = @($m.java_approvals | Where-Object { $_ }); if ($list.Count -eq 0) { return }
+    $af = ZBFile; $zr = ZBRead $af
+    $jv = @{ total = $list.Count; approvedNow = 0; answer = $null; note = $null }
+    $script:PZ.jv = $jv
+    Write-Host ''
+    if (-not $zr.ok) { $jv.note = 'unreadable'; Write-Host '  Java add-ons: the game''s answers file could not be read, so I left it alone. The game will ask.' -ForegroundColor Yellow; return }
+    $rows = @(PZJavaStatus $m $userDir (PZLibs $game) $zr.mods); $c = PZJavaCounts $rows; $jv.rows = $rows
+    $unapproved = $c.ready + $c.different + $c.missing
+    $memF = Join-Path $script:MemDir 'pz-java-approve.txt'
+    $said = if (Test-Path $memF) { (Get-Content $memF -Raw).Trim() } else { '' }
+    if ($unapproved -eq 0) {
+        Write-Host "  Java add-ons: all $($c.already) approved already.$(if ($c.denied) { " ($($c.denied) you denied before were left as they are.)" })" -ForegroundColor Green
+        return
+    }
+    # nothing can be approved right now and the player already answered once: no question, just the count
+    if ($c.ready -eq 0 -and $said) {
+        $jv.consent = ($said -eq 'yes')
+        Write-Host "  Java add-ons: $($c.already) approved, $($c.different + $c.missing) will be asked by the game (not downloaded yet or a different version)."
+        return
+    }
+    $yes = $false
+    if ($script:Auto) {
+        if ($said -ne 'yes') { $jv.note = 'auto-no-consent'; return }   # auto mode never decides for the player
+        $yes = $true; $jv.answer = 'yes (remembered)'; $jv.consent = $true
+    } else {
+        Write-Host "  The game uses $($c.total) Java add-ons from our server's mod list." -ForegroundColor Cyan
+        $a = ReadAnswer 'Approve them for you now, so the game does not ask? (Enter = yes, N = no, I will click them myself in the game)'
+        for ($t = 0; $t -lt 5 -and -not $script:EOF; $t++) {
+            $s = Norm $a
+            if (-not $s -or $s -match '^(y|ye|yes|yeah|yea|yep|yup|ja|j|ok|okay|sure|1)( |$)') { $yes = $true; break }
+            if ($s -match '^(n|no|nope|nah|nein|non|0)( |$)') { break }
+            Write-Host '  Press Enter for yes, or type N and press Enter for no.' -ForegroundColor Yellow
+            $a = ReadAnswer 'Approve them now? (Enter = yes, N = no)'
+        }
+        if ($script:EOF) { $jv.note = 'no-answer'; Write-Host '  (no answer - nothing approved)'; return }   # a closed window is not a yes
+        $jv.answer = if ($yes) { 'yes' } else { 'no' }; $jv.consent = $yes
+        Set-Content $memF $jv.answer
+    }
+    if (-not $yes) { Write-Host '  OK. The game will ask you about each one: click Yes, tick "save decisions", never pick deny.'; return }
+    # the game may have been started while the question was on screen
+    if ($env:LB_PZ_OPEN_AT_APPROVE -eq '1' -or @(& $gameOpen).Count -gt 0) { $jv.note = 'game-open'; Write-Host '  Project Zomboid is open now, so I approved nothing. Close it and run this again.' -ForegroundColor Yellow; return }
+    $zr = ZBRead $af   # read again right before writing
+    if (-not $zr.ok) { $jv.note = 'unreadable'; Write-Host '  The game''s answers file could not be read, so I left it alone.' -ForegroundColor Yellow; return }
+    $rows = @(PZJavaStatus $m $userDir (PZLibs $game) $zr.mods); $jv.rows = $rows
+    $now = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture); $new = @(); $seen = @{}
+    foreach ($r in @($rows | Where-Object { $_.state -eq 'ready' })) {
+        if ($seen[$r.hash]) { continue }; $seen[$r.hash] = $true
+        $o = [ordered]@{ id = $r.id }; if ($r.wid -gt 0) { $o.workshop_id = [long]$r.wid }
+        $o.jar_hash = $r.hash; $o.decision = $true; $o.time = $now
+        $new += [pscustomobject]$o
+    }
+    if ($new.Count) {
+        $old = @($zr.mods)
+        if ($zr.exists) { $data = $zr.data; if ($data.PSObject.Properties['mods']) { $data.mods = @($old + $new) } else { $data | Add-Member -NotePropertyName mods -NotePropertyValue @($old + $new) } }
+        else { $data = [pscustomobject]([ordered]@{ formatVersion = 2; mods = @($new) }) }
+        $text = (JsonOut $data 0) + "`n"
+        $dir = Split-Path $af; New-Item -ItemType Directory -Force $dir | Out-Null
+        $bak = "$af.linggango-beyond.bak"
+        if ($zr.exists -and -not (Test-Path -LiteralPath $bak)) { Copy-Item -LiteralPath $af $bak }
+        $tmpF = "$af.linggango-beyond.tmp"
+        [IO.File]::WriteAllText($tmpF, $text, (New-Object Text.UTF8Encoding $false))
+        # check before replacing: valid JSON, every old entry unchanged and in place, exactly the new ones added
+        $chk = ZBRead $tmpF; $ok = $chk.ok -and @($chk.mods).Count -eq ($old.Count + $new.Count)
+        if ($ok) { for ($i = 0; $i -lt $old.Count; $i++) { $x = $chk.mods[$i]; $y = $old[$i]; if ("$($x.id)|$($x.jar_hash)|$($x.decision)|$($x.workshop_id)" -cne "$($y.id)|$($y.jar_hash)|$($y.decision)|$($y.workshop_id)") { $ok = $false; break } } }
+        if (-not $ok) { Remove-Item -LiteralPath $tmpF -Force -ErrorAction SilentlyContinue; $jv.note = 'check-failed'; Write-Host '  Could not write the Java answers safely, so nothing was changed. The game will ask.' -ForegroundColor Yellow; return }
+        if ($zr.exists) { [IO.File]::Replace($tmpF, $af, [NullString]::Value) } else { [IO.File]::Move($tmpF, $af) }
+        $jv.approvedNow = $new.Count
+        $byF = Join-Path $script:MemDir 'pz-java-approved-by-updater.txt'
+        Add-Content $byF @($new | ForEach-Object { $_.jar_hash })
+        $rows = @(PZJavaStatus $m $userDir (PZLibs $game) (ZBRead $af).mods); $jv.rows = $rows
+    }
+    $c = PZJavaCounts $rows
+    Write-Host "  Java add-ons: $($c.already) approved, $($c.different + $c.missing) will be asked by the game (not downloaded yet or a different version)." -ForegroundColor Green
+    if ($c.denied) { Write-Host "  ($($c.denied) you denied before were left as they are.)" }
+}
+
 function UpdatePZ {
     $memDir = $script:MemDir
     # 1. Game folder (Steam lookup, remembered) and the user folder (Zomboid)
@@ -345,7 +504,8 @@ function UpdatePZ {
 
     # 2. The game must be closed (offer to close it: only the game started from this game folder)
     $gq = [Regex]::Escape($game.TrimEnd('\'))
-    WaitClosed 'Project Zomboid' ({ @(Get-CimInstance Win32_Process -Filter "Name='ProjectZomboid64.exe' OR Name='ProjectZomboid32.exe' OR Name='java.exe' OR Name='javaw.exe'" -ErrorAction SilentlyContinue | Where-Object { "$($_.ExecutablePath) $($_.CommandLine)" -match $gq }) }.GetNewClosure())
+    $gameOpen = { @(Get-CimInstance Win32_Process -Filter "Name='ProjectZomboid64.exe' OR Name='ProjectZomboid32.exe' OR Name='java.exe' OR Name='javaw.exe'" -ErrorAction SilentlyContinue | Where-Object { "$($_.ExecutablePath) $($_.CommandLine)" -match $gq }) }.GetNewClosure()
+    WaitClosed 'Project Zomboid' $gameOpen
 
     # 3. Newest version (and a newer updater, if any)
     $m = GetManifest $script:PackSel; $script:M = $m
@@ -437,6 +597,8 @@ function UpdatePZ {
     Write-Host ''
     if ($changes -eq 0) { Write-Host "  Our files: already up to date (version $($m.version))." -ForegroundColor Green } else { Write-Host "  Updated to version $($m.version)." -ForegroundColor Green }
     $script:PZ.java = @($m.java_mods | Where-Object { $_ })
+    # 10. Java add-ons: approve exactly the server's jars for the player (asks first)
+    PZJavaApprove $m $userDir $game $gameOpen
     $script:PZ.addr = PZServerAddress
     $script:Done = 'pz'
 }
@@ -787,6 +949,21 @@ function ReportPZ($R) {
             foreach ($a in $ar) { if ($a.decision -match '^(?i)(false|deny|denied|no|0|blocked)$') { $Bad.Add("Java mod $($a.id) was DENIED and remembered, so it never loads.") } }
         } catch { $R.files['pz-java-approvals.txt'] = 'could not be read' }
     } else { $R.files['pz-java-approvals.txt'] = 'no answers file yet (the game has not asked about Java mods yet)' }
+    # the server's Java add-ons vs this PC (v12): approved / pending (missing, different jar) / denied
+    if ($m -and @($m.java_approvals | Where-Object { $_ }).Count) {
+        $zr = ZBRead $af
+        $rows = @(PZJavaStatus $m $userDir $libs $zr.mods); $c = PZJavaCounts $rows
+        $byF = Join-Path $script:MemDir 'pz-java-approved-by-updater.txt'
+        $by = @{}; if (Test-Path $byF) { Get-Content $byF | ForEach-Object { $by["$_".Trim()] = $true } }
+        $byUs = @($rows | Where-Object { $_.state -eq 'already' -and $by[$_.hash] }).Count
+        $jv = $script:PZ.jv
+        $line = "Java add-ons ($($c.total) on the server's list): $($c.already) approved ($byUs of them by the updater$(if ($jv -and $jv.approvedNow) { ", $($jv.approvedNow) this run" })), $($c.missing) not downloaded yet, $($c.different) different version from the server's, $($c.ready) here but not approved, $($c.denied) denied."
+        if (-not $zr.ok) { $line += ' The answers file could not be read.' }
+        if ($jv) { $line += " This run: answer $(if ($jv.answer) { $jv.answer } else { 'none' })$(if ($jv.note) { ", $($jv.note)" })." }
+        $R.notes.Add($line)
+        foreach ($jr in @($rows | Where-Object { $_.state -eq 'different' } | Select-Object -First 8)) { $Bad.Add("Java add-on $($jr.id) is a different version from the server's (the game will ask about it).") }
+        $R.files['pz-java-status.txt'] = (@($line, '', 'Java add-on | workshop id | state | server jar sha256') + @($rows | ForEach-Object { "$($_.id) | $($_.wid) | $($_.state) | $($_.hash)" })) -join "`r`n"
+    }
 
     # logs (chat and password lines left out; no saves, server settings, server list, players.db)
     if (Test-Path -LiteralPath $con) { $R.logs['pz-console-tail.txt'] = CleanLog (ReadTail $con 3000) }
@@ -825,7 +1002,7 @@ function ReportMC($R) {
 }
 
 function BuildReport($label) {
-    $R = @{ files = New-Object Collections.Specialized.OrderedDictionary; logs = New-Object Collections.Specialized.OrderedDictionary; wrong = New-Object Collections.Generic.List[string] }
+    $R = @{ files = New-Object Collections.Specialized.OrderedDictionary; logs = New-Object Collections.Specialized.OrderedDictionary; wrong = New-Object Collections.Generic.List[string]; notes = New-Object Collections.Generic.List[string] }
     $title = if ($script:PackSel) { $script:PackSel.title } else { '(no game picked)' }
     $drive = $null
     try {
@@ -840,12 +1017,14 @@ function BuildReport($label) {
         "Player: $label", "Game: $title", "Updater: v$UpdaterVersion", "Made: $(Get-Date -Format 'yyyy-MM-dd HH:mm') (player's clock)",
         "This run: $status$(if ($script:Problem) { ' - ' + $script:Problem })", '')
     if ($R.wrong.Count) { $S += 'THINGS THAT LOOK WRONG:'; $S += @($R.wrong | ForEach-Object { "- $_" }) } else { $S += 'Nothing looks wrong compared with the server''s list.' }
+    if ($R.notes.Count) { $S += ''; $S += @($R.notes) }
     $S += @('', 'To compare two players: open the same file from both reports (pz-mods.txt, pz-workshop.txt, pz-game.txt,',
         'mc-mods.txt) and look for lines that differ. Names, user folders, PC name, IP / e-mail / Steam ids are blanked out.')
     $R.files.Insert(0, 'SUMMARY.txt', ($S -join "`r`n"))
     $msg = "**Linggango check-up** | player **$label** | $title | updater v$UpdaterVersion | **$status**"
     if ($script:Problem) { $msg += "`n$($script:Problem)" }
     if ($R.wrong.Count) { $msg += "`n" + (@($R.wrong | Select-Object -First 8 | ForEach-Object { "- $_" }) -join "`n"); if ($R.wrong.Count -gt 8) { $msg += "`n(+$($R.wrong.Count - 8) more in SUMMARY.txt)" } } else { $msg += "`nNothing looks wrong compared with the server's list." }
+    foreach ($n in $R.notes) { $msg += "`n$n" }
     $msg = Scrub $msg; if ($msg.Length -gt 1900) { $msg = $msg.Substring(0, 1900) + ' ...' }
     $R.message = $msg
     return $R
@@ -986,10 +1165,13 @@ function FinalBlock {
         Write-Host '  WHAT TO DO NOW:' -ForegroundColor Green
         $n = 1
         Write-Host "    $n. Start Project Zomboid from Steam."; $n++
-        if (@($script:PZ.java).Count) { Write-Host "    $n. A box asks about Java mods: click Yes and tick remember. Never pick deny."; Write-Host "       (Java mods: $(@($script:PZ.java) -join ', '))" -ForegroundColor DarkGray; $n++ }
+        $jv = $script:PZ.jv; $jc = if ($jv -and $jv.rows) { PZJavaCounts $jv.rows } else { $null }
+        $jLeft = if ($jc) { $jc.ready + $jc.different + $jc.missing } else { @($script:PZ.java).Count }
+        if ($jLeft -gt 0) { Write-Host "    $n. If a box asks about Java mods: click Yes, tick ""save decisions"". Never pick deny."; $n++ }
         if ($script:PZ.addr) { Write-Host "    $n. Click Join, add the server: $($script:PZ.addr)" -ForegroundColor Cyan } else { Write-Host "    $n. Click Join and add the server (ask the host for the address)." }
         $n++
         Write-Host "    $n. The first join downloads a lot of mods. Just wait, it can take a while."
+        if ($jc -and $jv.consent -and ($jc.missing + $jc.different) -gt 0) { $n++; Write-Host "    $n. After that first join: close the game and run this updater once more (it approves the rest)." }
     } elseif ($script:Done -eq 'mc') {
         Write-Host '  WHAT TO DO NOW:' -ForegroundColor Green
         Write-Host "    1. Start $($script:PackSel.title) from CurseForge as normal."
@@ -1042,7 +1224,8 @@ try { Main } catch {
 }
 if ($script:Rerun) { StopLog; $t = Get-Content -Raw -LiteralPath $Self; Invoke-Expression $t.Substring($t.IndexOf('#PS' + 'START')); return }
 # Report: every Project Zomboid run, every run that ended in a problem, and menu choice 4.
-if ($script:Done -ne 'detect' -and ($script:Action -eq 'report' -or $script:Problem -or ($script:PackSel -and $script:PackSel.type -eq 'pz'))) {
+if ($env:LB_NO_REPORT -eq '1') { Write-Host ''; Write-Host '  (no check-up report: LB_NO_REPORT is set)' -ForegroundColor DarkGray }
+elseif ($script:Done -ne 'detect' -and ($script:Action -eq 'report' -or $script:Problem -or ($script:PackSel -and $script:PackSel.type -eq 'pz'))) {
     Write-Host ''
     try { SendReport } catch { $script:ReportLine = 'Could not make the check-up report.'; Write-Host "  $($script:ReportLine)" -ForegroundColor Yellow }
 }
